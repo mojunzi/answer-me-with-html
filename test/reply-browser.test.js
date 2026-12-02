@@ -95,6 +95,7 @@ let cdp;
 let session;
 let file;
 let closingFile;
+let commentsOpenFile;
 let previewFile;
 let cardsFile;
 
@@ -124,6 +125,13 @@ before(async () => {
   am('config', 'set', 'close_after_reply', 'on');
   closingFile = join(tmp, 'closing.html');
   am('render', join(tmp, 'd.md'), '-o', closingFile, '--no-open');
+  // A two-panel page made while comments_open is on.
+  const openHome = join(tmp, 'comments-open-home');
+  const amOpen = (...args) => execFileSync(process.execPath, [join(ROOT, 'bin/am.js'), ...args], { env: { ...process.env, AM_NO_UPDATE_CHECK: '1', AM_HOME: openHome }, stdio: 'pipe' });
+  amOpen('config', 'set', 'comments_open', 'on');
+  writeFileSync(join(tmp, 'plain.md'), '---\ntitle: Plain review\nlang: en\n---\n## A First panel\nFirst body.\n\n## B Second panel\nSecond body.\n');
+  commentsOpenFile = join(tmp, 'comments-open.html');
+  amOpen('render', join(tmp, 'plain.md'), '-o', commentsOpenFile, '--no-open');
   writeFileSync(join(tmp, 'preview.md'), PREVIEW_DRAFT);
   previewFile = join(tmp, 'preview.html');
   execFileSync(process.execPath, [join(ROOT, 'bin/am.js'), 'render', join(tmp, 'preview.md'), '-o', previewFile, '--no-open'], {
@@ -334,6 +342,72 @@ test('close after reply: a clipboard that refuses starts no countdown and keeps 
 test('close after reply: a page made without the setting never shows the countdown', { skip: SKIP }, async () => {
   await load();
   assert.equal(await evaluate('document.querySelector(".am-closing")'), null);
+});
+
+test('comments_open: boxes start open and empty, do not count as comments, and can still be toggled', { skip: SKIP }, async () => {
+  await load();
+  assert.equal(await evaluate('[...document.querySelectorAll(".am-panel .am-comment")].every((el) => el.hidden)'), true, 'default pages start with comment boxes closed');
+
+  await load(commentsOpenFile);
+  const initial = await evaluate(`(() => {
+    const panels = [...document.querySelectorAll('.am-panel')];
+    document.querySelector('[data-am="reply"]').click();
+    const sheet = document.querySelector('dialog.am-reply');
+    const replyEmpty = {
+      text: sheet.querySelector('textarea').value,
+      copyDisabled: sheet.querySelector('[data-act="copy"]').disabled,
+    };
+    sheet.close();
+    return {
+      panels: panels.map((p) => ({
+        open: !p.querySelector('.am-comment').hidden,
+        expanded: p.querySelector('.am-comment-btn').getAttribute('aria-expanded'),
+        active: p.querySelector('.am-comment-btn').classList.contains('am-comment-btn--on'),
+        value: p.querySelector('.am-comment textarea').value,
+      })),
+      barHidden: document.querySelector('.am-reply-bar').hidden,
+      barText: document.querySelector('.am-reply-bar-count').textContent,
+      replyEmpty,
+    };
+  })()`);
+  assert.deepEqual(initial.panels, [
+    { open: true, expanded: 'true', active: false, value: '' },
+    { open: true, expanded: 'true', active: false, value: '' },
+  ]);
+  assert.equal(initial.barHidden, true, 'open empty comment boxes do not show the reply bar');
+  assert.equal(initial.barText, '');
+  assert.deepEqual(initial.replyEmpty, { text: '', copyDisabled: true }, 'open empty comment boxes leave the reply empty');
+
+  // The reader can still close and reopen any comment box, and typing in one counts only that comment.
+  const after = await evaluate(`(() => {
+    const btnA = document.querySelector('#panel-A .am-comment-btn');
+    const wrapA = document.querySelector('#panel-A .am-comment');
+    btnA.click();
+    const closedA = { hidden: wrapA.hidden, expanded: btnA.getAttribute('aria-expanded') };
+    btnA.click();
+    const reopenedA = { hidden: wrapA.hidden, expanded: btnA.getAttribute('aria-expanded') };
+    const boxB = document.querySelector('#panel-B .am-comment textarea');
+    boxB.value = 'Check this edge case.';
+    boxB.dispatchEvent(new Event('input'));
+    document.querySelector('[data-am="reply"]').click();
+    const sheet = document.querySelector('dialog.am-reply');
+    const text = sheet.querySelector('textarea').value;
+    sheet.close();
+    localStorage.clear();
+    return {
+      closedA,
+      reopenedA,
+      barHidden: document.querySelector('.am-reply-bar').hidden,
+      barText: document.querySelector('.am-reply-bar-count').textContent,
+      text,
+    };
+  })()`);
+  assert.deepEqual(after.closedA, { hidden: true, expanded: 'false' });
+  assert.deepEqual(after.reopenedA, { hidden: false, expanded: 'true' });
+  assert.equal(after.barHidden, false);
+  assert.equal(after.barText, 'Comments: 1');
+  assert.match(after.text, /- \*\*B · Second panel\*\*\n {2}> Check this edge case\./);
+  assert.doesNotMatch(after.text, /A · First panel/);
 });
 
 // Opens Reply on the plain page with the clipboard API refused and the fallback forced, then clicks Copy. The fallback is what
